@@ -31,13 +31,25 @@ def plot_polygon(ax, poly, **kwargs):
     collection : matplotlib.collections.PatchCollection
         The collection containing the patch created from the polygon.
     """
-    poly = orient(poly, sign=1.0) # polygon needs to be oriented correctly (exterior is counterclockwise, holes are clockwise)
-    path = Path.make_compound_path(
-           Path(np.asarray(poly.exterior.coords)[:, :2]),
-           *[Path(np.asarray(ring.coords)[:, :2]) for ring in poly.interiors])
- 
-    patch = PathPatch(path, **kwargs)
-    collection = PatchCollection([patch], **kwargs)
+    # Clipping a Polygon to an AOI box can split it into several disconnected
+    # pieces, yielding a MultiPolygon (which has no .exterior/.interiors).
+    # Handle both by collecting one patch per constituent polygon.
+    if poly.geom_type == 'MultiPolygon':
+        parts = list(poly.geoms)
+    elif poly.is_empty:
+        parts = []
+    else:
+        parts = [poly]
+
+    patches = []
+    for part in parts:
+        part = orient(part, sign=1.0) # polygon needs to be oriented correctly (exterior is counterclockwise, holes are clockwise)
+        path = Path.make_compound_path(
+               Path(np.asarray(part.exterior.coords)[:, :2]),
+               *[Path(np.asarray(ring.coords)[:, :2]) for ring in part.interiors])
+        patches.append(PathPatch(path, **kwargs))
+
+    collection = PatchCollection(patches, **kwargs)
      
     ax.add_collection(collection, autolim=True)
     ax.autoscale_view()

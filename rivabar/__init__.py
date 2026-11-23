@@ -38,7 +38,8 @@ from .data_io import (
     save_shapefiles, crop_geotiff, read_and_plot_im,
     downsample_raster, save_planetscope_river_result, MinimalDataset,
     create_water_mask_from_mapping, create_water_mask_from_river,
-    normalize_image, crop_image_to_aoi, prepare_image_stack
+    normalize_image, crop_image_to_aoi, prepare_image_stack,
+    estimate_cloud_fraction, filter_cloudy_images
 )
 
 # Import polygon processing functions
@@ -55,8 +56,8 @@ from .graph_processing import (
     set_width_weights, find_end_nodes, flip_coords_and_widths,
     find_distance_between_nodes_and_other_node, find_pixel_distance_between_nodes_and_other_node,
     extend_cline, traverse_multigraph, find_start_node, check_edges_around_islands,
-    group_edges_to_subpaths, find_matching_subpaths, splice_paths, find_subpath,
     flip_edge, orient_terminal_edges,
+    group_edges_to_subpaths, find_matching_subpaths, splice_paths, find_subpath,
     find_tributary_branches
 )
 
@@ -138,6 +139,7 @@ __all__ = [
     'downsample_raster', 'save_planetscope_river_result', 'MinimalDataset',
     'create_water_mask_from_mapping', 'create_water_mask_from_river',
     'normalize_image', 'crop_image_to_aoi', 'prepare_image_stack',
+    'estimate_cloud_fraction', 'filter_cloudy_images',
     
     # Polygon processing
     'smooth_polygon', 'smooth_line', 'vertex_density_tolerance', 'smooth_banklines',
@@ -150,9 +152,9 @@ __all__ = [
     'set_width_weights', 'find_end_nodes', 'flip_coords_and_widths',
     'find_distance_between_nodes_and_other_node', 'find_pixel_distance_between_nodes_and_other_node',
     'extend_cline', 'traverse_multigraph', 'find_start_node', 'check_edges_around_islands',
+    'flip_edge', 'orient_terminal_edges',
     'group_edges_to_subpaths', 'find_matching_subpaths', 'splice_paths', 'find_subpath',
     'find_tributary_branches',
-    'flip_edge', 'orient_terminal_edges',
     
     # Analysis functions
     'analyze_width_and_wavelength', 'compute_curvature', 'find_zero_crossings',

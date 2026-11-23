@@ -986,6 +986,130 @@ def crop_image_to_aoi(image_path, aoi_bounds, n_bands=3):
         return np.transpose(cropped, (1, 2, 0))
 
 
+def estimate_cloud_fraction(image, brightness_thresh=0.55,
+                            saturation_thresh=0.25, ref_percentile=99.5):
+    """
+    Estimate the fraction of an image covered by cloud.
+
+    Clouds are *white*: bright in every band and spectrally flat (low
+    saturation). Water is dark and most land features (vegetation, bare soil)
+    are bright in only one or two bands, so they are bright but *colourful*.
+    This heuristic flags pixels that are both bright (high value) and
+    desaturated. All bands are scaled to ~[0, 1] by a single global reference
+    (the *ref_percentile* of all valid pixels), preserving band ratios so the
+    saturation test is meaningful, and making the thresholds independent of the
+    raw dtype/scaling (works on uint8, uint16, or reflectance floats).
+
+    Pass the *raw* cropped image (e.g. from :func:`crop_image_to_aoi`), not a
+    percentile-stretched one from :func:`normalize_image` — stretching destroys
+    the brightness and colour information this relies on.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        Cropped image array, shape (height, width, bands).
+    brightness_thresh : float, optional
+        Scaled value (max-across-bands, 0-1) above which a pixel may be cloud.
+        Higher = stricter. Default 0.55.
+    saturation_thresh : float, optional
+        Maximum scaled saturation ((max-min)/max across bands) for a pixel to
+        count as cloud. Lower = stricter (requires whiter pixels). Default 0.25.
+    ref_percentile : float, optional
+        Percentile of all valid pixel values used as the global scaling
+        reference (default 99.5).
+
+    Returns
+    -------
+    float
+        Fraction of valid (non-nodata) pixels classified as cloud, in [0, 1].
+        Returns 0.0 for an empty/all-nodata image.
+    """
+    img = np.nan_to_num(image.astype(np.float32), nan=0, posinf=0, neginf=0)
+    if img.ndim != 3:
+        raise ValueError("image must have shape (height, width, bands)")
+
+    # Nodata = pixels that are zero in every band (outside the scene footprint)
+    valid = np.any(img > 0, axis=2)
+    n_valid = int(valid.sum())
+    if n_valid == 0:
+        return 0.0
+
+    ref = np.percentile(img[valid], ref_percentile)
+    scaled = np.clip(img / (ref + 1e-6), 0, 1)
+    value = scaled.max(axis=2)                       # brightness
+    saturation = (value - scaled.min(axis=2)) / (value + 1e-6)
+    cloud = (value > brightness_thresh) & (saturation < saturation_thresh) & valid
+    return float(cloud.sum()) / float(n_valid)
+
+
+def filter_cloudy_images(matched_rivers, image_files, dates, aoi_bounds,
+                         max_cloud_fraction=0.2, brightness_thresh=0.6,
+                         verbose=True):
+    """
+    Drop cloudy scenes from aligned river/image/date lists.
+
+    Computes the cloud fraction (:func:`estimate_cloud_fraction`) of each image
+    within *aoi_bounds* and removes entries exceeding *max_cloud_fraction* from
+    all three lists, preserving their (chronological) order. Use between
+    :func:`~rivabar.temporal_analysis.match_rivers_to_images` and
+    :func:`prepare_image_stack`.
+
+    Parameters
+    ----------
+    matched_rivers : list of River
+    image_files : list of str or pathlib.Path
+    dates : list of datetime.datetime
+        Aligned lists as returned by
+        :func:`~rivabar.temporal_analysis.match_rivers_to_images`.
+    aoi_bounds : list or tuple
+        (left, right, bottom, top) — the same AOI used for the movie, so cloud
+        is assessed over the region that actually appears in the frames.
+    max_cloud_fraction : float, optional
+        Scenes with a larger cloud fraction are dropped (default 0.2).
+    brightness_thresh : float, optional
+        Passed to :func:`estimate_cloud_fraction` (default 0.6).
+    verbose : bool, optional
+        Print the cloud fraction of each scene and which are dropped
+        (default True). Useful for tuning the threshold.
+
+    Returns
+    -------
+    matched_rivers, image_files, dates : list
+        The kept entries, in the same order.
+    cloud_fractions : list of float
+        Cloud fraction of each *kept* scene (aligned with the returned lists).
+    """
+    if not (len(matched_rivers) == len(image_files) == len(dates)):
+        raise ValueError("matched_rivers, image_files and dates must have the "
+                         "same length")
+
+    kept = ([], [], [], [])
+    n_dropped = 0
+    for river, path, date in zip(matched_rivers, image_files, dates):
+        try:
+            cropped = crop_image_to_aoi(path, aoi_bounds)
+            frac = estimate_cloud_fraction(cropped, brightness_thresh)
+        except Exception as e:
+            print(f"Could not assess cloud for {date:%Y-%m-%d} ({path}): {e}; "
+                  "keeping it")
+            frac = 0.0
+        drop = frac > max_cloud_fraction
+        if verbose:
+            print(f"  {date:%Y-%m-%d}  cloud={frac:5.1%}  "
+                  f"{'DROP' if drop else 'keep'}")
+        if drop:
+            n_dropped += 1
+            continue
+        kept[0].append(river)
+        kept[1].append(path)
+        kept[2].append(date)
+        kept[3].append(frac)
+
+    print(f"Kept {len(kept[0])} of {len(matched_rivers)} scenes "
+          f"(dropped {n_dropped} with cloud > {max_cloud_fraction:.0%})")
+    return kept[0], kept[1], kept[2], kept[3]
+
+
 def prepare_image_stack(image_files, aoi_bounds, saturation_factor=0.5,
                         percentile_stretch=True):
     """

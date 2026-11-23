@@ -1210,7 +1210,8 @@ def make_river_evolution_frames(matched_rivers, image_stack, dates, aoi_bounds,
                                 select_dates=None, baseline_index=0,
                                 depo_cmap='plasma', erosion_cmap='plasma',
                                 alpha=1.0, dpi=300, scalebar=True,
-                                date_fontsize=14, frame_prefix='river_evolution'):
+                                date_fontsize=14, frame_prefix='river_evolution',
+                                clear_existing=True):
     """
     Render animation frames showing river evolution through time.
 
@@ -1255,13 +1256,20 @@ def make_river_evolution_frames(matched_rivers, image_stack, dates, aoi_bounds,
         Font size of the date label (default 14).
     frame_prefix : str, optional
         Filename prefix for the frames (default 'river_evolution').
+    clear_existing : bool, optional
+        Remove any existing ``{frame_prefix}_*.png`` files in *output_dir*
+        before rendering (default True). Prevents stale frames from previous
+        runs leaking into the movie.
 
     Returns
     -------
     list of str
-        Paths of the PNG frames that were written, in order.
+        Paths of the PNG frames that were written, in chronological order.
+        Frames are named ``{frame_prefix}_{YYYYMMDD}.png`` so a lexical sort
+        is always chronological.
     """
     import os
+    import glob
     import matplotlib.gridspec as gridspec
     from .temporal_analysis import create_and_plot_bars
 
@@ -1280,8 +1288,13 @@ def make_river_evolution_frames(matched_rivers, image_stack, dates, aoi_bounds,
                   "(pip install matplotlib-scalebar)")
 
     os.makedirs(output_dir, exist_ok=True)
+    if clear_existing:
+        stale = glob.glob(os.path.join(output_dir, f'{frame_prefix}_*.png'))
+        for f in stale:
+            os.remove(f)
+        if stale:
+            print(f"Removed {len(stale)} stale frame(s) from {output_dir}")
     written = []
-    count = 0
     for i in range(len(matched_rivers)):
         if select_dates is not None and matched_rivers[i].acquisition_date not in select_dates:
             continue
@@ -1324,11 +1337,10 @@ def make_river_evolution_frames(matched_rivers, image_stack, dates, aoi_bounds,
                                        box_alpha=0.5, color='black'))
 
         output_filename = os.path.join(
-            output_dir, f"{frame_prefix}_{count:03d}_{dates[i].strftime('%Y%m%d')}.png")
+            output_dir, f"{frame_prefix}_{dates[i].strftime('%Y%m%d')}.png")
         fig.savefig(output_filename, dpi=dpi, bbox_inches='tight')
         plt.close(fig)
         written.append(output_filename)
-        count += 1
 
     print(f"Wrote {len(written)} frames to {output_dir}")
     return written
@@ -1341,10 +1353,12 @@ def assemble_movie(frames, output_path, fps=6, width=None, crf=18):
     Parameters
     ----------
     frames : str or list
-        Either a glob pattern (e.g. ``'river_evolution_figures/river_evolution_*.png'``),
-        a directory containing the PNG frames, or an explicit list of frame
-        paths (e.g., the return value of :func:`make_river_evolution_frames`,
-        in which case their common directory and prefix are used).
+        Either an explicit list of frame paths (e.g. the return value of
+        :func:`make_river_evolution_frames`), used in exactly the given order;
+        a directory containing the PNG frames; or a glob pattern (e.g.
+        ``'river_evolution_figures/river_evolution_*.png'``). For a directory
+        or glob the matched files are sorted lexically — which is chronological
+        for date-named frames.
     output_path : str
         Path of the output .mp4 file.
     fps : int, optional
@@ -1365,6 +1379,7 @@ def assemble_movie(frames, output_path, fps=6, width=None, crf=18):
     import os
     import shutil
     import subprocess
+    import tempfile
 
     ffmpeg = shutil.which('ffmpeg')
     if ffmpeg is None:
@@ -1372,19 +1387,16 @@ def assemble_movie(frames, output_path, fps=6, width=None, crf=18):
                            "'brew install ffmpeg' or 'conda install ffmpeg') "
                            "to assemble movies")
 
+    # Resolve to an explicit, ordered list of frame paths. An explicit list is
+    # used verbatim (its order is authoritative); a directory/glob is sorted
+    # lexically (chronological for date-named frames).
     if isinstance(frames, (list, tuple)):
-        if not frames:
-            raise ValueError("No frames provided")
-        dirname = os.path.dirname(frames[0])
-        prefix = os.path.basename(frames[0]).rsplit('_', 2)[0]
-        pattern = os.path.join(dirname, f'{prefix}_*.png')
-    elif os.path.isdir(frames):
-        pattern = os.path.join(frames, '*.png')
+        ordered = [os.fspath(f) for f in frames]
     else:
-        pattern = frames
-    matched = sorted(glob_module.glob(pattern))
-    if not matched:
-        raise ValueError(f"No frames match {pattern}")
+        pattern = os.path.join(frames, '*.png') if os.path.isdir(frames) else frames
+        ordered = sorted(glob_module.glob(pattern))
+    if not ordered:
+        raise ValueError("No frames to assemble")
 
     if width is not None:
         vf = f'scale={width}:-2'
@@ -1392,12 +1404,21 @@ def assemble_movie(frames, output_path, fps=6, width=None, crf=18):
         # H.264 with yuv420p requires even dimensions
         vf = 'crop=trunc(iw/2)*2:trunc(ih/2)*2'
 
-    cmd = [ffmpeg, '-y', '-framerate', str(fps), '-pattern_type', 'glob',
-           '-i', pattern, '-vf', vf, '-c:v', 'libx264', '-crf', str(crf),
-           '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output_path]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    # Feed ffmpeg a temp dir of sequentially-named symlinks so the movie order
+    # is exactly `ordered`, independent of the original filenames.
+    tmpdir = tempfile.mkdtemp(prefix='rivabar_frames_')
+    try:
+        for n, src in enumerate(ordered):
+            os.symlink(os.path.abspath(src), os.path.join(tmpdir, f'{n:06d}.png'))
+        cmd = [ffmpeg, '-y', '-framerate', str(fps),
+               '-start_number', '0', '-i', os.path.join(tmpdir, '%06d.png'),
+               '-vf', vf, '-c:v', 'libx264', '-crf', str(crf),
+               '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output_path]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg failed:\n{result.stderr[-2000:]}")
-    print(f"Wrote {output_path} ({len(matched)} frames at {fps} fps, "
-          f"{len(matched)/fps:.1f} s)")
+    print(f"Wrote {output_path} ({len(ordered)} frames at {fps} fps, "
+          f"{len(ordered)/fps:.1f} s)")
     return output_path
