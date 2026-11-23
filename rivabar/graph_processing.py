@@ -284,7 +284,7 @@ def find_pixel_distance_between_nodes_and_other_node(graph, nodes, other_node):
     closest_node = list(nodes)[closest_node_ind]
     return dist, closest_node
 
-def find_start_node(D_primal):
+def find_start_node(D_primal, start_node=None):
     """
     Find the start node in a directed graph.
 
@@ -292,6 +292,11 @@ def find_start_node(D_primal):
     ----------
     D_primal : networkx.DiGraph
         A directed graph.
+    start_node : node, optional
+        The node that is known to be the upstream end of the network (the node
+        created from the user's start point). It is only used if the search
+        described below finds nothing, so that results do not change for graphs
+        on which that search succeeds.
 
     Returns
     -------
@@ -304,22 +309,88 @@ def find_start_node(D_primal):
     -----
     The function identifies nodes with degree less than 3 and nodes with no outgoing edges (sinks).
     It then checks for a path between pairs of these nodes and returns the first node of the pair
-    if a path exists. If no such node is found, it prints a message and returns None.
+    if a path exists. If there is none, it falls back on `start_node` (if it has an outgoing
+    edge), and then on nodes with no incoming edges (sources) that have a path to one of the
+    candidate nodes. If no such node is found, it prints a message and returns None.
     """
     inds = np.where(np.array(list(nx.degree(D_primal, D_primal.nodes)))[:,1] < 3)[0]
     nodes = np.array(list(nx.degree(D_primal, D_primal.nodes)))[:,0][inds]
     sinks = [node for node in D_primal.nodes() if D_primal.out_degree(node) == 0]
     nodes = np.unique(list(nodes) + sinks)
     pairs = list(permutations(nodes, 2))
-    start_node = None
+    found = None
     for pair in pairs:
         if nx.has_path(D_primal, *pair):
-            start_node = pair[0]
+            found = pair[0]
             break
-    if start_node is None:
+    if found is None and start_node is not None and start_node in D_primal \
+            and D_primal.out_degree(start_node) > 0:
+        found = start_node
+    if found is None:
+        sources = [node for node in D_primal.nodes() if D_primal.in_degree(node) == 0
+                   and D_primal.out_degree(node) > 0]
+        for source in sources:
+            if any(nx.has_path(D_primal, source, node) for node in nodes if node != source):
+                found = source
+                break
+    if found is None:
         print("could not find start node!")
-        return start_node, inds
-    return start_node, inds
+    return found, inds
+
+def flip_edge(D_primal, s, e, d):
+    """
+    Reverse the direction of one edge of a directed multigraph, together with
+    the order of its 'geometry' coordinates and its 'half_widths' lists.
+
+    Returns the key of the new edge (e, s, key).
+    """
+    edge_attrs = dict(D_primal[s][e][d])
+    D_primal.remove_edge(s, e, d)
+    key = d
+    if D_primal.has_edge(e, s, key):
+        key = D_primal.new_edge_key(e, s)
+    if edge_attrs.get('geometry') is not None:
+        edge_attrs['geometry'] = LineString(list(edge_attrs['geometry'].coords)[::-1])
+    if edge_attrs.get('half_widths') is not None:
+        edge_attrs['half_widths'] = {k: v[::-1] for k, v in edge_attrs['half_widths'].items()}
+    D_primal.add_edge(e, s, key, **edge_attrs)
+    return key
+
+def orient_terminal_edges(D_primal, start_node, end_node):
+    """
+    Make the edges at the start node point away from it and the edges at the
+    end node point into it.
+
+    The direction of every edge is inferred from the banklines, and at the two
+    ends of the network that can give an edge that points into the start node
+    (or out of the end node). The node then has no way out (or in) and no main
+    path can be traced. Edges are only flipped at a node that has no edge at
+    all in the right direction.
+
+    Parameters
+    ----------
+    D_primal : networkx.MultiDiGraph
+        Directed centerline graph (modified in place).
+    start_node, end_node : node
+        The nodes at the upstream and downstream ends of the network.
+
+    Returns
+    -------
+    flipped : list of tuple
+        The (s, e, key) edges that were reversed, as they were before flipping.
+    """
+    flipped = []
+    if start_node in D_primal and D_primal.out_degree(start_node) == 0:
+        for s, e, d in list(D_primal.in_edges(start_node, keys=True)):
+            flip_edge(D_primal, s, e, d)
+            flipped.append((s, e, d))
+    if end_node in D_primal and end_node != start_node and D_primal.in_degree(end_node) == 0:
+        for s, e, d in list(D_primal.out_edges(end_node, keys=True)):
+            flip_edge(D_primal, s, e, d)
+            flipped.append((s, e, d))
+    if flipped:
+        print(f'reversed {len(flipped)} edge(s) at the start/end node: {flipped}')
+    return flipped
 
 def extend_cline(graph, s, e, d):
     """

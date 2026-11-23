@@ -27,7 +27,7 @@ from .graph_processing import (
     get_rid_of_extra_lines_at_beginning_and_end,
     find_distance_between_nodes_and_other_node,
     find_pixel_distance_between_nodes_and_other_node,
-    extend_cline, find_start_node, traverse_multigraph,
+    extend_cline, find_start_node, orient_terminal_edges, traverse_multigraph,
     find_tributary_branches
 )
 from .utils import resample_and_smooth
@@ -39,9 +39,45 @@ from .analysis import (
 from .visualization import plot_im_and_lines, plot_graph_w_colors
 
 
+SKNW_MAX_NODES = 65000  # sknw numbers nodes from 10 in a uint16 image (hard limit 65525)
+
+
+def count_skeleton_nodes(skeleton):
+    """
+    Number of nodes that ``sknw.build_sknw`` will create for a skeleton image.
+
+    sknw treats every skeleton pixel that does not have exactly two skeleton
+    neighbours (8-connectivity) as a node pixel, merges touching node pixels
+    into one node, and adds one node for every closed loop without a junction.
+
+    Parameters
+    ----------
+    skeleton : 2D array
+        Binary skeleton image.
+
+    Returns
+    -------
+    int
+        Number of graph nodes (junctions, end points, isolated pixels and rings).
+    """
+    from scipy import ndimage as ndi
+    ske = np.asarray(skeleton).astype(bool)
+    if not ske.any():
+        return 0
+    eight = np.ones((3, 3), dtype=np.uint8)
+    n_neighbours = ndi.convolve(ske.astype(np.uint8), eight, mode='constant') - 1
+    node_pixels = ske & (n_neighbours != 2)
+    n_nodes = ndi.label(node_pixels, structure=eight)[1]
+    # closed loops without any node pixel get one node each
+    labels, n_components = ndi.label(ske, structure=eight)
+    with_nodes = np.unique(labels[node_pixels])
+    n_rings = n_components - len(with_nodes)
+    return int(n_nodes + n_rings)
+
+
 def _initial_skeletonization_and_graph_setup(fname, dirname, start_x, start_y, end_x, end_y, file_type,
                                            water_index_type, mndwi_threshold, delete_pixels_polys, small_hole_threshold,
-                                           remove_smaller_components, solidity_filter):
+                                           remove_smaller_components, solidity_filter, max_water_fraction=0.15):
     """Phase 1: Create MNDWI, skeletonize, and set up initial graph with start/end nodes."""
     print('Phase 1: Initial setup and skeletonization')
     
@@ -51,7 +87,8 @@ def _initial_skeletonization_and_graph_setup(fname, dirname, start_x, start_y, e
         water_index_type=water_index_type,
         mndwi_threshold=mndwi_threshold, delete_pixels_polys=delete_pixels_polys, 
         small_hole_threshold=small_hole_threshold,
-        remove_smaller_components=remove_smaller_components, solidity_filter=solidity_filter
+        remove_smaller_components=remove_smaller_components, solidity_filter=solidity_filter,
+        max_water_fraction=max_water_fraction
     )
     
     if mndwi is None:
@@ -82,6 +119,14 @@ def _initial_skeletonization_and_graph_setup(fname, dirname, start_x, start_y, e
     # Build initial graph and insert start/end nodes
     # Building graph from skeleton
     # graph = sknw.build_sknw(skeleton, multi=True)
+    # sknw labels nodes in a 16-bit image and overruns memory (crashing the
+    # interpreter) when the skeleton has more nodes than that can hold
+    n_skeleton_nodes = count_skeleton_nodes(skeleton)
+    if n_skeleton_nodes > SKNW_MAX_NODES:
+        print(f'The skeleton of the water mask has {n_skeleton_nodes} nodes; the skeleton-to-graph '
+              f'step (sknw) can handle at most {SKNW_MAX_NODES}. Use remove_smaller_components=True, '
+              'a larger small_hole_threshold, or a smaller image.')
+        return None, None, None, mndwi, dataset, left_utm_x, upper_utm_y, right_utm_x, lower_utm_y, delta_x, delta_y
     try:
         graph = sknw.build_sknw(skeleton, multi=True)
     except Exception as e:
@@ -709,18 +754,23 @@ def map_river_banks(fname, dirname, start_x, start_y, end_x, end_y, file_type,
     ch_belt_half_width=2000, water_index_type='mndwi', mndwi_threshold=0.01, small_hole_threshold=64, plot_D_primal=False,
     min_g_primal_length=100000, solidity_filter=True, radius=50, min_main_path_length=2000,
     flip_outlier_edges=False, check_edges=False, filter_contours=False,
-    min_tributary_length=100):
+    min_tributary_length=100, max_water_fraction=0.15):
     """
     Map channel centerlines and banks from a georeferenced image.
     
     This function has been refactored into multiple phases for better maintainability.
+
+    ``max_water_fraction`` is the cloud check of ``create_mndwi``: a scene in which
+    more than this fraction of the pixels is classified as water is rejected as
+    cloud-contaminated. Use ``None`` to switch the check off, e.g. for a water mask
+    cropped tightly around a wide river.
     """
     
     # Phase 1: Initial setup and skeletonization
     result = _initial_skeletonization_and_graph_setup(
         fname, dirname, start_x, start_y, end_x, end_y, file_type,
         water_index_type, mndwi_threshold, delete_pixels_polys, small_hole_threshold,
-        remove_smaller_components, solidity_filter
+        remove_smaller_components, solidity_filter, max_water_fraction=max_water_fraction
     )
     
     if result[0] is None:
@@ -793,7 +843,9 @@ def map_river_banks(fname, dirname, start_x, start_y, end_x, end_y, file_type,
 
     # Phase 12: Get bank coordinates for main channel
     print('Phase 12: Get bank coordinates for main channel')
-    start_node, inds = find_start_node(D_primal)
+    # the start and end nodes are known; make sure their edges point downstream
+    orient_terminal_edges(D_primal, primal_start_ind, primal_end_ind)
+    start_node, inds = find_start_node(D_primal, start_node=primal_start_ind)
     if start_node is not None:
         edge_path = traverse_multigraph(D_primal, start_node)
         D_primal.graph['main_path'] = edge_path # store main path as a graph attribute

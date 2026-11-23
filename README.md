@@ -206,6 +206,29 @@ rb.save_shapefiles(
 
 `rb.extract_centerline(...)` accepts the same arguments and returns the same values, so older scripts keep working unchanged.
 
+### Cropped Water Masks and High-Resolution Imagery
+
+Two settings matter when the input is not a full Landsat scene:
+
+- **`max_water_fraction`** (default `0.15`). After thresholding, a scene in which more than this
+  fraction of the pixels is water is rejected as cloud-contaminated (clouds have positive MNDWI
+  values and are classified as water). A water mask cropped tightly around a wide river can
+  exceed 15% water without any cloud; pass `max_water_fraction=None` to switch the check off,
+  or a larger fraction to relax it:
+
+  ```python
+  river.map_river_banks(
+      mndwi_threshold=0.0,
+      max_water_fraction=None   # cropped mask of a wide river: skip the cloud check
+  )
+  ```
+
+- **`remove_smaller_components=True`** keeps only the largest connected water body. Use it for
+  high-resolution masks (e.g. PlanetScope) that contain many floodplain lakes and ponds: the
+  skeleton-to-graph step can handle at most about 65,000 skeleton nodes, and `map_river_banks`
+  stops with a message when a mask exceeds that. The number of nodes for a given skeleton
+  image is returned by `rb.count_skeleton_nodes(skeleton)`.
+
 ### Analyzing Channel Widths and Morphology
 
 #### Using the Object-Oriented API

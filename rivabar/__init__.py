@@ -5,7 +5,7 @@ rivabar - A Python package to automatically extract channel centerlines and bank
 # Rivabar - River Analysis and Centerline Extraction Package
 
 # Import main function (extract_centerline is a backward-compatible alias)
-from .core import map_river_banks, main, extract_centerline
+from .core import map_river_banks, main, extract_centerline, count_skeleton_nodes
 
 # Import River class for object-oriented API
 from .river import River, collect_river_stats
@@ -56,6 +56,7 @@ from .graph_processing import (
     find_distance_between_nodes_and_other_node, find_pixel_distance_between_nodes_and_other_node,
     extend_cline, traverse_multigraph, find_start_node, check_edges_around_islands,
     group_edges_to_subpaths, find_matching_subpaths, splice_paths, find_subpath,
+    flip_edge, orient_terminal_edges,
     find_tributary_branches
 )
 
@@ -108,7 +109,7 @@ __email__ = "zoltan.sylvester@beg.utexas.edu"
 
 __all__ = [
     # Core functions
-    'map_river_banks', 'main', 'extract_centerline',
+    'map_river_banks', 'main', 'extract_centerline', 'count_skeleton_nodes',
     
     # River class (object-oriented API)
     'River', 'collect_river_stats',
@@ -151,6 +152,7 @@ __all__ = [
     'extend_cline', 'traverse_multigraph', 'find_start_node', 'check_edges_around_islands',
     'group_edges_to_subpaths', 'find_matching_subpaths', 'splice_paths', 'find_subpath',
     'find_tributary_branches',
+    'flip_edge', 'orient_terminal_edges',
     
     # Analysis functions
     'analyze_width_and_wavelength', 'compute_curvature', 'find_zero_crossings',
