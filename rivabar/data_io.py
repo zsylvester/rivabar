@@ -43,7 +43,7 @@ def process_band(dirname, fname, band_numbers):
     return bands, dataset
 
 
-def read_landsat_data(dirname, fname, mndwi_threshold=0.01):
+def read_landsat_data(dirname, fname, mndwi_threshold=0.0):
     """
     Read Landsat data from multiple TIF files and perform various operations.
 
@@ -144,7 +144,7 @@ def read_water_index(dirname, fname, mndwi_threshold, type='mndwi'):
     return mndwi, left_utm_x, upper_utm_y, right_utm_x, lower_utm_y
 
 
-def create_mndwi(dirname, fname, file_type, water_index_type='mndwi', mndwi_threshold=0.01, delete_pixels_polys=False, small_hole_threshold=64, remove_smaller_components=True, solidity_filter=False, max_water_fraction=0.15):
+def create_mndwi(dirname, fname, file_type, water_index_type='mndwi', mndwi_threshold=0.0, delete_pixels_polys=False, small_hole_threshold=64, remove_smaller_components=True, solidity_filter=False, max_water_fraction=0.15):
     """
     Create a Modified Normalized Difference Water Index (MNDWI) binary mask from input data.
     
@@ -163,7 +163,7 @@ def create_mndwi(dirname, fname, file_type, water_index_type='mndwi', mndwi_thre
         or another value for Landsat TIF files.
     mndwi_threshold : float or str, optional
         Threshold value for the water index. Values above this threshold
-        will be set to 1 (water), others to 0 (non-water). Default is 0.01.
+        will be set to 1 (water), others to 0 (non-water). Default is 0.0.
     delete_pixels_polys : bool or list, optional
         List of polygons to mask out from the water index (e.g., bridges),
         or False to skip this step. Default is False.

@@ -607,7 +607,7 @@ class River:
             
         return plot_graph_w_colors(self._D_primal, ax, **kwargs)
     
-    def create_mndwi(self, mndwi_threshold=0.01, delete_pixels_polys=False, 
+    def create_mndwi(self, mndwi_threshold=0.0, delete_pixels_polys=False, 
                      small_hole_threshold=64, remove_smaller_components=True, 
                      solidity_filter=False, **kwargs):
         """
@@ -619,7 +619,7 @@ class River:
         Parameters
         ----------
         mndwi_threshold : float, optional
-            Threshold for water detection. Default 0.01.
+            Threshold for water detection. Default 0.0.
         delete_pixels_polys : bool or list, optional
             Polygons to mask out (e.g., bridges). Default False.
         small_hole_threshold : int, optional

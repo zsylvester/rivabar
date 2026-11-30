@@ -751,7 +751,7 @@ def _create_rook_graph(gdf2, poly1_utm, poly2_utm, mndwi, dataset, ch_belt_half_
 
 def map_river_banks(fname, dirname, start_x, start_y, end_x, end_y, file_type,
     ch_belt_smooth_factor=1e9, remove_smaller_components=True, delete_pixels_polys=False,
-    ch_belt_half_width=2000, water_index_type='mndwi', mndwi_threshold=0.01, small_hole_threshold=64, plot_D_primal=False,
+    ch_belt_half_width=2000, water_index_type='mndwi', mndwi_threshold=0.0, small_hole_threshold=64, plot_D_primal=False,
     min_g_primal_length=100000, solidity_filter=True, radius=50, min_main_path_length=2000,
     flip_outlier_edges=False, check_edges=False, filter_contours=False,
     min_tributary_length=100, max_water_fraction=0.15):
