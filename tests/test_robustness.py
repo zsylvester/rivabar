@@ -187,3 +187,15 @@ def test_find_start_node_falls_back_on_known_start_and_sources():
 def test_find_start_node_unchanged_when_original_search_succeeds():
     D = _graph(start_edge_reversed=False)
     assert rb.find_start_node(D)[0] == rb.find_start_node(D, start_node=2)[0] == 0
+
+
+def test_traverse_multigraph_stops_at_a_directed_cycle():
+    # 0 -> 1 -> 2 -> 3 -> 1: the walk used to go round 1-2-3 forever
+    pts = {0: (0, 0), 1: (10, 0), 2: (20, 5), 3: (20, -5)}
+    D = nx.MultiDiGraph()
+    for n, p in pts.items():
+        D.add_node(n, geometry=Point(p))
+    for s, e in ((0, 1), (1, 2), (2, 3), (3, 1)):
+        D.add_edge(s, e, 0, **_edge(pts[s], pts[e]))
+    path = rb.traverse_multigraph(D, 0, subpath_depth=1)
+    assert path == [(0, 1, 0)]          # up to the cycle, without a lap of it

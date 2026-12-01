@@ -1172,7 +1172,17 @@ def traverse_multigraph(G, start_node, subpath_depth=5):
     edge_path = []
     subpath_depth = min(subpath_depth, len(G))
     current_path = []
+    # find_subpath always gives the same answer for the same node, so arriving
+    # at a node for the second time means the walk is going round a directed
+    # cycle and would never end
+    path_length_at_node = {}
     while True:
+        if current_node in path_length_at_node:
+            print(f'directed cycle in the centerline graph at node {current_node}; '
+                  'the main path stops there')
+            edge_path = edge_path[:path_length_at_node[current_node]]
+            break
+        path_length_at_node[current_node] = len(edge_path)
         next_path = find_subpath(G, current_node, subpath_depth)
         if next_path:
             # nodes_in_current_path = list(set(element for tuple_ in current_path for element in tuple_))
