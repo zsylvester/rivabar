@@ -1,5 +1,6 @@
 """Graph processing and manipulation functions for river centerline extraction."""
 
+import warnings
 import numpy as np
 import networkx as nx
 from shapely.geometry import LineString, Point, Polygon
@@ -294,9 +295,9 @@ def find_start_node(D_primal, start_node=None):
         A directed graph.
     start_node : node, optional
         The node that is known to be the upstream end of the network (the node
-        created from the user's start point). It is only used if the search
-        described below finds nothing, so that results do not change for graphs
-        on which that search succeeds.
+        created from the user's start point). If it has an outgoing edge, it is
+        returned; the search described below is only used if it does not, or if
+        no start node is given.
 
     Returns
     -------
@@ -309,23 +310,23 @@ def find_start_node(D_primal, start_node=None):
     -----
     The function identifies nodes with degree less than 3 and nodes with no outgoing edges (sinks).
     It then checks for a path between pairs of these nodes and returns the first node of the pair
-    if a path exists. If there is none, it falls back on `start_node` (if it has an outgoing
-    edge), and then on nodes with no incoming edges (sources) that have a path to one of the
-    candidate nodes. If no such node is found, it prints a message and returns None.
+    if a path exists. If there is none, it falls back on nodes with no incoming edges (sources)
+    that have a path to one of the candidate nodes. If no such node is found, it prints a message
+    and returns None. The search can pick a node far from the upstream end if the end point is
+    not at the downstream limit of the network, which is why a known start node goes first.
     """
     inds = np.where(np.array(list(nx.degree(D_primal, D_primal.nodes)))[:,1] < 3)[0]
     nodes = np.array(list(nx.degree(D_primal, D_primal.nodes)))[:,0][inds]
     sinks = [node for node in D_primal.nodes() if D_primal.out_degree(node) == 0]
     nodes = np.unique(list(nodes) + sinks)
+    if start_node is not None and start_node in D_primal and D_primal.out_degree(start_node) > 0:
+        return start_node, inds
     pairs = list(permutations(nodes, 2))
     found = None
     for pair in pairs:
         if nx.has_path(D_primal, *pair):
             found = pair[0]
             break
-    if found is None and start_node is not None and start_node in D_primal \
-            and D_primal.out_degree(start_node) > 0:
-        found = start_node
     if found is None:
         sources = [node for node in D_primal.nodes() if D_primal.in_degree(node) == 0
                    and D_primal.out_degree(node) > 0]
@@ -336,6 +337,32 @@ def find_start_node(D_primal, start_node=None):
     if found is None:
         print("could not find start node!")
     return found, inds
+
+def find_cyclic_edges(D_primal):
+    """
+    Find the edges of a directed graph that are part of a directed cycle.
+
+    Edge directions are assigned locally (from the banklines, island by island), so
+    the centerline graph of a complex network is not guaranteed to be acyclic.
+
+    Parameters
+    ----------
+    D_primal : networkx.MultiDiGraph
+        Directed centerline graph.
+
+    Returns
+    -------
+    list of tuple
+        The (s, e, key) edges that lie on at least one directed cycle; empty if the
+        graph is acyclic.
+    """
+    group = {}
+    for i, nodes in enumerate(nx.strongly_connected_components(D_primal)):
+        for node in nodes:
+            group[node] = i
+    # an edge lies on a cycle if and only if both of its ends are in the same strongly
+    # connected component (this includes self-loops)
+    return [(s, e, d) for s, e, d in D_primal.edges(keys=True) if group[s] == group[e]]
 
 def flip_edge(D_primal, s, e, d):
     """
@@ -355,6 +382,104 @@ def flip_edge(D_primal, s, e, d):
         edge_attrs['half_widths'] = {k: v[::-1] for k, v in edge_attrs['half_widths'].items()}
     D_primal.add_edge(e, s, key, **edge_attrs)
     return key
+
+def remove_cycles(D_primal, allow_dead_ends=False):
+    """
+    Remove directed cycles from a centerline graph by reversing a few edges.
+
+    This is an optional step for analyses that need an acyclic graph; it is not part
+    of the mapping. It makes the directions consistent with each other, which does not
+    mean that every reversed edge is now right.
+
+    Edges are reversed one at a time. Among the edges of a cycle, the one that leaves
+    the fewest cyclic edges is reversed; ties go to the shortest edge. Edges of the main
+    path (``D_primal.graph['main_path']``) are not reversed, so the main path stays
+    valid. The one exception, with `allow_dead_ends`, is a main path that goes around a
+    cycle itself.
+
+    Parameters
+    ----------
+    D_primal : networkx.MultiDiGraph
+        Directed centerline graph. It is not modified.
+    allow_dead_ends : bool, optional
+        By default, an edge is not reversed if that would leave a node with no incoming
+        or no outgoing edge, and some cycles can remain. If True, the remaining cycles
+        are removed as well, at the cost of such nodes.
+
+    Returns
+    -------
+    D : networkx.MultiDiGraph
+        Copy of the graph with the edges reversed (including the order of their
+        'geometry' and 'half_widths').
+    reversed_edges : list of tuple
+        The (s, e, key) edges that were reversed, as they are in `D_primal`.
+
+    Notes
+    -----
+    A warning is issued if cycles remain. Self-loops cannot be removed by reversing edges.
+    """
+    D = D_primal.copy()
+    fixed = {tuple(edge) for edge in D.graph.get('main_path') or []}
+    n_in, n_out = dict(D.in_degree()), dict(D.out_degree())
+    reversed_edges = []
+
+    def cyclic(ends):
+        """Edges (keys of `ends`) that lie on a cycle, as one list per connected group."""
+        H = nx.DiGraph(ends.values())
+        group = {n: i for i, c in enumerate(nx.strongly_connected_components(H)) for n in c}
+        found = {}
+        for edge, (s, e) in ends.items():
+            if group[s] == group[e]:
+                found.setdefault(group[s], []).append(edge)
+        return list(found.values())
+
+    def reverse(ends, edge):
+        s, e = ends[edge]
+        ends[edge] = (e, s)
+        n_out[s] -= 1; n_in[s] += 1
+        n_in[e] -= 1; n_out[e] += 1
+
+    # reversing an edge inside a strongly connected component only affects cycles in it,
+    # so every component can be treated on its own
+    components = cyclic({(s, e, d): (s, e) for s, e, d in D.edges(keys=True) if s != e})
+    for component in components:
+        ends = {edge: edge[:2] for edge in component}
+        left = component
+        while left:
+            candidates = []
+            for edge in left:
+                s, e = ends[edge]
+                if edge in fixed or n_out[s] < 2 or n_in[e] < 2:
+                    continue
+                remaining = sum(map(len, cyclic({**ends, edge: (e, s)})))
+                if remaining < len(left):
+                    geometry = D.edges[edge].get('geometry')
+                    candidates.append((remaining, geometry.length if geometry is not None else 0.0, edge))
+            if not candidates:
+                break
+            reverse(ends, min(candidates, key=lambda c: c[:2])[2])
+            left = [edge for group in cyclic(ends) for edge in group]
+        if left and allow_dead_ends:
+            # rebuild the component edge by edge, main path first and then from long to
+            # short; an edge that would close a cycle goes in the other way round, which
+            # cannot close one because the graph built so far is acyclic
+            def order(edge):
+                geometry = D.edges[edge].get('geometry')
+                return edge not in fixed, -(geometry.length if geometry is not None else 0.0)
+            H = nx.DiGraph()
+            H.add_nodes_from(n for pair in ends.values() for n in pair)
+            for edge in sorted(ends, key=order):
+                if nx.has_path(H, *ends[edge][::-1]):
+                    reverse(ends, edge)
+                H.add_edge(*ends[edge])
+        reversed_edges += [edge for edge in component if ends[edge] != edge[:2]]
+    for edge in reversed_edges:
+        flip_edge(D, *edge)
+    n_left = len(find_cyclic_edges(D))
+    if n_left:
+        warnings.warn(f'{n_left} edges are still part of a directed cycle'
+                      + ('' if allow_dead_ends else '; use allow_dead_ends=True to remove the remaining cycles'))
+    return D, reversed_edges
 
 def orient_terminal_edges(D_primal, start_node, end_node):
     """

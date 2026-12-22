@@ -27,7 +27,7 @@ from .graph_processing import (
     get_rid_of_extra_lines_at_beginning_and_end,
     find_distance_between_nodes_and_other_node,
     find_pixel_distance_between_nodes_and_other_node,
-    extend_cline, find_start_node, orient_terminal_edges, traverse_multigraph,
+    extend_cline, find_cyclic_edges, find_start_node, orient_terminal_edges, traverse_multigraph,
     find_tributary_branches
 )
 from .utils import resample_and_smooth
@@ -845,6 +845,11 @@ def map_river_banks(fname, dirname, start_x, start_y, end_x, end_y, file_type,
     print('Phase 12: Get bank coordinates for main channel')
     # the start and end nodes are known; make sure their edges point downstream
     orient_terminal_edges(D_primal, primal_start_ind, primal_end_ind)
+    cyclic_edges = find_cyclic_edges(D_primal)
+    if cyclic_edges:
+        warnings.warn(f'{len(cyclic_edges)} of {D_primal.number_of_edges()} edges of the directed centerline graph are '
+                      'part of a directed cycle, so some flow directions are wrong; use find_cyclic_edges to list '
+                      'them, or remove_cycles before an analysis that needs an acyclic graph')
     start_node, inds = find_start_node(D_primal, start_node=primal_start_ind)
     if start_node is not None:
         edge_path = traverse_multigraph(D_primal, start_node)

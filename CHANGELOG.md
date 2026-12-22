@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The main path now starts at the user's start point.** `find_start_node` used to
+  search for a start node first and could pick one far downstream when the end point was
+  not at the limit of the network, which gave a very short main path.
+- **Warning for directed cycles**: `map_river_banks` warns if the directed centerline
+  graph is not acyclic, and `find_cyclic_edges` lists the edges involved.
+- **Optional removal of directed cycles**: `remove_cycles` returns a copy of the
+  centerline graph in which a few edges are reversed to break the cycles. It is not part
+  of the mapping and keeps the main path as it is.
+
 ## 0.2.0 (2026-06-12)
 
 ### New features

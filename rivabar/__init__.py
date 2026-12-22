@@ -55,7 +55,7 @@ from .graph_processing import (
     remove_dead_ends, create_directed_multigraph, truncate_graph_by_polygon,
     set_width_weights, find_end_nodes, flip_coords_and_widths,
     find_distance_between_nodes_and_other_node, find_pixel_distance_between_nodes_and_other_node,
-    extend_cline, traverse_multigraph, find_start_node, check_edges_around_islands,
+    extend_cline, traverse_multigraph, find_start_node, find_cyclic_edges, remove_cycles, check_edges_around_islands,
     flip_edge, orient_terminal_edges,
     group_edges_to_subpaths, find_matching_subpaths, splice_paths, find_subpath,
     find_tributary_branches
@@ -151,7 +151,7 @@ __all__ = [
     'remove_dead_ends', 'create_directed_multigraph', 'truncate_graph_by_polygon',
     'set_width_weights', 'find_end_nodes', 'flip_coords_and_widths',
     'find_distance_between_nodes_and_other_node', 'find_pixel_distance_between_nodes_and_other_node',
-    'extend_cline', 'traverse_multigraph', 'find_start_node', 'check_edges_around_islands',
+    'extend_cline', 'traverse_multigraph', 'find_start_node', 'find_cyclic_edges', 'remove_cycles', 'check_edges_around_islands',
     'flip_edge', 'orient_terminal_edges',
     'group_edges_to_subpaths', 'find_matching_subpaths', 'splice_paths', 'find_subpath',
     'find_tributary_branches',

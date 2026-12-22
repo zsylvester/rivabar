@@ -184,10 +184,76 @@ def test_find_start_node_falls_back_on_known_start_and_sources():
     assert rb.find_start_node(D)[0] == 0                 # source with a way out
 
 
-def test_find_start_node_unchanged_when_original_search_succeeds():
+def test_find_start_node_prefers_the_known_start_node():
+    # 0 -> 1 -> 2 -> 3 is the river; the search alone returns the first low-degree
+    # node with a way out, here the side source -1
     D = _graph(start_edge_reversed=False)
-    assert rb.find_start_node(D)[0] == rb.find_start_node(D, start_node=2)[0] == 0
+    assert rb.find_start_node(D)[0] == rb.find_start_node(D, start_node=0)[0] == 0
+    D.add_node(-1, geometry=Point(20, 10))
+    D.add_edge(-1, 2, 0, **_edge((20, 10), (20, 0)))
+    assert rb.find_start_node(D)[0] == -1
+    start, _ = rb.find_start_node(D, start_node=0)
+    assert start == 0
+    path = rb.traverse_multigraph(D, start)
+    assert path[0][0] == 0 and path[-1][1] == 3
+    # a known start node without a way out is not used
+    assert rb.find_start_node(D, start_node=3)[0] == -1
 
+
+def test_find_cyclic_edges():
+    D = _graph(start_edge_reversed=False)
+    assert rb.find_cyclic_edges(D) == []
+    D.add_edge(2, 1, 0, **_edge((20, 0), (10, 0)))        # against the two threads 1 -> 2
+    assert sorted(rb.find_cyclic_edges(D)) == [(1, 2, 0), (1, 2, 1), (2, 1, 0)]
+
+
+def _graph_from(edges, pts):
+    D = nx.MultiDiGraph()
+    for n, p in pts.items():
+        D.add_node(n, geometry=Point(p))
+    for s, e in edges:
+        D.add_edge(s, e, **_edge(pts[s], pts[e]))
+    return D
+
+
+PTS = {0: (0, 0), 1: (10, 0), 2: (20, 5), 3: (20, -5), 4: (30, 0), 5: (40, 0)}
+
+
+def test_remove_cycles():
+    # 1 -> 2 -> 3 -> 1 is a cycle; 3 -> 1 is the wrong edge, every node has another way in and out
+    D = _graph_from([(0, 1), (1, 2), (2, 3), (3, 1), (2, 4), (3, 4), (0, 3), (4, 5)], PTS)
+    D.graph['main_path'] = [(0, 1, 0), (1, 2, 0), (2, 4, 0), (4, 5, 0)]
+    before = sorted(D.edges(keys=True))
+    E, flipped = rb.remove_cycles(D)
+    assert sorted(D.edges(keys=True)) == before                     # the input is left alone
+    assert nx.is_directed_acyclic_graph(E) and len(flipped) == 1
+    assert all(E.has_edge(*edge) for edge in D.graph['main_path'])
+    s, e, d = flipped[0]
+    assert not E.has_edge(s, e) and E[e][s][0]['geometry'].coords[0] == tuple(map(float, PTS[e]))
+    assert all(E.in_degree(n) and E.out_degree(n) for n in (1, 2, 3, 4))
+    # nothing to do in an acyclic graph
+    assert rb.remove_cycles(E)[1] == []
+
+
+def test_remove_cycles_dead_ends_are_optional():
+    # each node of the cycle 1 -> 2 -> 3 -> 1 has either a single way in or a single way out
+    D = _graph_from([(0, 1), (1, 2), (2, 3), (3, 1)], PTS)
+    with pytest.warns(UserWarning, match='still part of a directed cycle'):
+        E, flipped = rb.remove_cycles(D)
+    assert flipped == [] and len(rb.find_cyclic_edges(E)) == 3
+    E, flipped = rb.remove_cycles(D, allow_dead_ends=True)
+    assert nx.is_directed_acyclic_graph(E) and len(flipped) == 1
+
+
+def test_remove_cycles_random_graphs():
+    rng = np.random.default_rng(0)
+    for _ in range(30):
+        pts = {n: tuple(rng.uniform(0, 100, 2)) for n in range(12)}
+        D = _graph_from([tuple(int(v) for v in rng.choice(12, 2, replace=False)) for _ in range(30)], pts)
+        E, flipped = rb.remove_cycles(D, allow_dead_ends=True)
+        assert nx.is_directed_acyclic_graph(E)
+        assert E.number_of_edges() == D.number_of_edges()
+        assert set(flipped) <= set(rb.find_cyclic_edges(D))
 
 def test_traverse_multigraph_stops_at_a_directed_cycle():
     # 0 -> 1 -> 2 -> 3 -> 1: the walk used to go round 1-2-3 forever
