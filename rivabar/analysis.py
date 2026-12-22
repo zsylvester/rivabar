@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import warnings
+from collections import Counter
 import networkx as nx
 from tqdm import tqdm, trange
 from scipy.interpolate import CubicSpline, interp1d
@@ -15,7 +16,7 @@ from rasterio import features
 from skimage.measure import find_contours
 
 from .utils import resample_and_smooth, find_condition
-from .geometry_utils import getExtrapolatedLine, find_matching_indices
+from .geometry_utils import getExtrapolatedLine
 from .graph_processing import find_start_node
 
 
@@ -201,6 +202,20 @@ def filter_half_contours(contours, ch_map, threshold=0.25):
             if np.mean(ch_map[np.clip(contour[::max(1, len(contour)//10), 0].astype(int), 0, ch_map.shape[0]-1),
                               np.clip(contour[::max(1, len(contour)//10), 1].astype(int), 0, ch_map.shape[1]-1)]) >= threshold]
 
+def _rasterize_in_tile(poly, dataset, row0, col0, shape):
+    """Mask (1 inside ``poly``) for the part of the raster that starts at (row0, col0) and has the given shape.
+
+    The tile must contain the whole polygon. A mask of the full raster takes a long time when there are
+    many polygons, so the raster is cut off below and to the right of the tile. The origin has to stay the
+    same: centerlines go through pixel centers, and rounding errors, which depend on the origin, decide
+    whether these pixels are inside.
+    """
+    if 0 in shape:
+        return np.zeros(shape, dtype='uint8')
+    mask = features.rasterize([(poly, 1)], out_shape=(row0+shape[0], col0+shape[1]), fill=0,
+                              transform=dataset.transform, dtype='uint8')
+    return mask[row0:, col0:]
+
 def get_bank_coords(poly, mndwi, dataset, timer=False, filter_contours=False):
     """
     This function calculates the coordinates of river banks from a given polygon and MNDWI dataset.
@@ -237,10 +252,8 @@ def get_bank_coords(poly, mndwi, dataset, timer=False, filter_contours=False):
     col1 = min(col1, mndwi.shape[1])
     col2 = max(col2+tile_size, 0)
     col2 = min(col2, mndwi.shape[1])
-    rst_arr = np.zeros(np.shape(mndwi))
-    shapes = ((geom, value) for geom, value in zip([poly], [1]))
-    rasterized_poly = features.rasterize(shapes=shapes, fill=0, out=rst_arr, transform=dataset.transform)[row2:row1, col1:col2]
     mndwi_small = mndwi[row2:row1, col1:col2].copy()
+    rasterized_poly = _rasterize_in_tile(poly, dataset, row2, col1, mndwi_small.shape)
     mndwi_small[rasterized_poly == 0] = 1
     mndwi_small_dist = ndimage.distance_transform_edt(mndwi_small)
     ch_map = np.zeros(np.shape(mndwi_small))
@@ -423,10 +436,8 @@ def compute_mndwi_small_dist(poly, dataset, mndwi, tile_size=500):
     row2 = max(row2-tile_size, 0)
     col1 = max(col1-tile_size, 0)
     col2 = max(col2+tile_size, 0)
-    rst_arr = np.zeros(np.shape(mndwi))
-    shapes = ((geom, value) for geom, value in zip([poly], [1]))
-    rasterized_poly = features.rasterize(shapes=shapes, fill=0, out=rst_arr, transform=dataset.transform)[row2:row1, col1:col2]
     mndwi_small = mndwi[row2:row1, col1:col2].copy()
+    rasterized_poly = _rasterize_in_tile(poly, dataset, row2, col1, mndwi_small.shape)
     mndwi_small[rasterized_poly == 0] = 1
     mndwi_small_dist = ndimage.distance_transform_edt(mndwi_small)
     return mndwi_small_dist, col1, col2, row1, row2
@@ -457,37 +468,38 @@ def set_half_channel_widths(G_primal, G_rook, dataset, mndwi):
         G_rook[u][v]['G_primal_edges'] = []
     for s, e, d in G_primal.edges:
         G_primal[s][e][d]['half_widths'] = {}
+    edges = list(G_primal.edges)
+    edges_at_vertex = {} # centerlines that go through each vertex
+    for i, line in enumerate(linestrings):
+        for xy in set(zip(*line.xy)):
+            edges_at_vertex.setdefault(xy, []).append(i)
     for node in tqdm(G_rook):
         poly = G_rook.nodes()[node]['cl_polygon']
         if type(poly) == Polygon:
             mndwi_small_dist, col1, col2, row1, row2 = compute_mndwi_small_dist(poly, dataset, mndwi)
-            x1 = poly.exterior.xy[0]
-            y1 = poly.exterior.xy[1]
-            inds = []
-            for i in range(len(linestrings)):
-                x2 = linestrings[i].xy[0]
-                y2 = linestrings[i].xy[1]
-                indices = find_matching_indices(x1, y1, x2, y2)
-                if len(indices) > 2:
-                    inds.append(i)
+            n_shared = Counter(i for xy in zip(*poly.exterior.xy) for i in edges_at_vertex.get(xy, ()))
+            inds = sorted(i for i, n in n_shared.items() if n > 2) # centerlines that share more than two vertices with the polygon
             neighbors = list(nx.all_neighbors(G_rook, node))
             for neighbor in neighbors:
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning) # ignore warnings about invalid intersections
+                        common_cline = poly.intersection(G_rook.nodes()[neighbor]['cl_polygon'])
+                except Exception:
+                    print('unable to find the common centerline of polygons', node, neighbor)
+                    continue
                 for i in inds:
+                    s, e, d = edges[i]
                     try:
-                        with warnings.catch_warnings():
-                            warnings.simplefilter("ignore", RuntimeWarning) # ignore warnings about invalid intersections
-                            common_cline = G_rook.nodes()[node]['cl_polygon'].intersection(G_rook.nodes()[neighbor]['cl_polygon'])
                         if common_cline.intersects(linestrings[i]):
                             with warnings.catch_warnings():
                                 warnings.simplefilter("ignore", RuntimeWarning) # ignore warnings about invalid intersections
-                                intersection = G_rook.nodes()[node]['cl_polygon'].intersection(G_rook.nodes()[neighbor]['cl_polygon']).intersection(linestrings[i])
+                                intersection = common_cline.intersection(linestrings[i])
                         else:
                             continue # otherwise 'intersection' would be stale from a previous iteration
                         if type(intersection) == MultiLineString:
-                            (s, e, d) = list(G_primal.edges)[i]
                             if (s, e, d) not in G_rook[node][neighbor]['G_primal_edges']:
                                 G_rook[node][neighbor]['G_primal_edges'].append((s, e, d))
-                            poly = G_rook.nodes()[node]['cl_polygon']
                             cl_x = G_primal[s][e][d]['geometry'].xy[0]
                             cl_y = G_primal[s][e][d]['geometry'].xy[1]
                             indices = np.array([dataset.index(x, y) for (x, y) in list(zip(cl_x, cl_y))])

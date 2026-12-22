@@ -15,7 +15,7 @@ import pytest
 import rasterio
 import sknw
 from rasterio.transform import Affine
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
 from skimage.morphology import skeletonize
 
 import rivabar as rb
@@ -265,3 +265,27 @@ def test_traverse_multigraph_stops_at_a_directed_cycle():
         D.add_edge(s, e, 0, **_edge(pts[s], pts[e]))
     path = rb.traverse_multigraph(D, 0, subpath_depth=1)
     assert path == [(0, 1, 0)]          # up to the cycle, without a lap of it
+
+
+# ------------------------------------------------- masks of single polygons
+
+def test_tile_mask_matches_the_full_raster_mask():
+    """The mask made for the tile around a polygon equals the same part of a mask
+    of the whole raster, also if the outline goes through pixel centers."""
+    from types import SimpleNamespace
+    from rasterio import features
+    from rivabar.analysis import _rasterize_in_tile
+    transform = Affine(29.79, 0, 251385.0, 0, -29.79, 8019825.0)
+    dataset = SimpleNamespace(transform=transform)
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        angle = np.sort(rng.uniform(0, 2 * np.pi, 15))
+        r = rng.uniform(5, 40)
+        col, row = (np.round(c + r * f(angle)) + 0.5 for c, f in ((150, np.cos), (100, np.sin)))
+        poly = Polygon(zip(*(transform * (col, row)))).buffer(0)
+        row0, col0 = rng.integers(0, 55, 2)
+        shape = (int(rng.integers(145, 200)) - row0, int(rng.integers(195, 300)) - col0)
+        full = features.rasterize([(poly, 1)], out_shape=(200, 300), fill=0, transform=transform)
+        tile = _rasterize_in_tile(poly, dataset, row0, col0, shape)
+        assert full.any() and np.array_equal(tile, full[row0:row0 + shape[0], col0:col0 + shape[1]])
+    assert _rasterize_in_tile(poly, dataset, 0, 0, (0, 5)).shape == (0, 5)

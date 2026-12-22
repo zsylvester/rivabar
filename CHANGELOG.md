@@ -10,6 +10,10 @@
 - **Optional removal of directed cycles**: `remove_cycles` returns a copy of the
   centerline graph in which a few edges are reversed to break the cycles. It is not part
   of the mapping and keeps the main path as it is.
+- **Faster mapping of multithread rivers**: `set_half_channel_widths`, `get_bank_coords`
+  and `compute_mndwi_small_dist` no longer build a mask of the full image for every
+  island or repeat the same intersections and vertex searches for every channel.
+  The results are the same.
 
 ## 0.2.0 (2026-06-12)
 
